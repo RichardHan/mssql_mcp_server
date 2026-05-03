@@ -8,6 +8,7 @@ from mssql_mcp_server.server import (
     call_tool,
     list_resources,
     list_tools,
+    read_resource,
 )
 
 MULTI_HOST_ENV = {
@@ -140,6 +141,28 @@ async def test_call_tool_list_connections():
         assert len(result) == 1
         assert "- prod: prod.host/proddb (user: admin)" in result[0].text
         assert "TrustServerCertificate" not in result[0].text
+
+@pytest.mark.asyncio
+async def test_resource_uri_round_trip_with_spaced_connection_name():
+    """Connection names with spaces produce valid URIs that route back correctly."""
+    env = {**MULTI_HOST_ENV, "MSSQL_HOST_1_NAME": "payment gateway - QA"}
+    with (
+        patch.dict(os.environ, env, clear=True),
+        patch("mssql_mcp_server.server.pymssql.connect") as mock_connect,
+    ):
+        cursor = mock_connect.return_value.cursor.return_value
+        cursor.fetchall.return_value = [("Hash",)]
+        resources = await list_resources()
+        spaced = [r for r in resources if r.name.startswith("[payment gateway - QA]")]
+        assert len(spaced) == 1
+
+        cursor.description = [("id",)]
+        cursor.fetchall.return_value = [(1,)]
+        mock_connect.reset_mock()
+        result = await read_resource(spaced[0].uri)
+        assert result == "id\n1"
+        cursor.execute.assert_called_with("SELECT TOP 100 * FROM [Hash]")
+        assert mock_connect.call_args.kwargs["server"] == "h"
 
 # Skip database-dependent tests if no database connection
 @pytest.mark.asyncio
