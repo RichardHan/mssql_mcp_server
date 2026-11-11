@@ -16,6 +16,7 @@ A Model Context Protocol (MCP) server for secure SQL Server database access thro
 - 🔐 Multiple authentication methods (SQL, Windows, Azure AD)
 - 🏢 LocalDB and Azure SQL support
 - 🔌 Custom port configuration
+- 🌐 **Multi-host support** — connect to multiple SQL Servers from a single MCP instance
 
 ## Quick Start
 
@@ -82,6 +83,124 @@ By default the server exposes a **`query`** tool that only accepts a **single** 
 
 Set `MSSQL_ALLOW_WRITES=1` to expose **`execute_sql`** and allow writes. Prefer a **least-privilege read-only SQL login** for the default mode — the parser is fail-closed defense in depth, not a substitute for database permissions, and does not claim to prove arbitrary T-SQL is free of side effects.
 
+
+### Multi-Host Configuration
+
+Connect to **multiple SQL Servers** from a single MCP server instance. Each
+connection has its own name, credentials, and settings.
+
+When multi-host mode is active the query tool (`query`, or `execute_sql` in
+write mode) gains a required `connection` parameter, and a read-only
+`list_connections` tool becomes available. `MSSQL_ALLOW_WRITES` and
+`MSSQL_COMMAND` stay global and apply to every connection.
+
+#### Option 1 — Indexed environment variables (recommended)
+
+Define hosts with `MSSQL_HOST_<N>_*` env vars. Each index is a separate
+connection:
+
+```json
+{
+  "mcpServers": {
+    "mssql": {
+      "command": "uvx",
+      "args": ["--from", "microsoft-sql-server-mcp", "mssql_mcp_server"],
+      "env": {
+        "MSSQL_HOST_1_NAME": "prod",
+        "MSSQL_HOST_1_SERVER": "prod.example.com",
+        "MSSQL_HOST_1_DATABASE": "proddb",
+        "MSSQL_HOST_1_USER": "admin",
+        "MSSQL_HOST_1_PASSWORD": "secret",
+
+        "MSSQL_HOST_2_NAME": "dev",
+        "MSSQL_HOST_2_SERVER": "dev.example.com",
+        "MSSQL_HOST_2_DATABASE": "devdb",
+        "MSSQL_HOST_2_USER": "dev",
+        "MSSQL_HOST_2_PASSWORD": "devpass",
+        "MSSQL_HOST_2_PORT": "1434"
+      }
+    }
+  }
+}
+```
+
+Indexes don't have to be contiguous — `1, 2, 5, 10` works fine.
+
+#### Option 2 — JSON config file
+
+Point `MSSQL_CONNECTIONS_FILE` to a JSON file on disk:
+
+```json
+{
+  "mcpServers": {
+    "mssql": {
+      "command": "uvx",
+      "args": ["--from", "microsoft-sql-server-mcp", "mssql_mcp_server"],
+      "env": {
+        "MSSQL_CONNECTIONS_FILE": "/path/to/connections.json"
+      }
+    }
+  }
+}
+```
+
+Where `connections.json` looks like:
+
+```json
+[
+  {
+    "name": "prod",
+    "server": "prod.example.com",
+    "database": "proddb",
+    "user": "admin",
+    "password": "secret"
+  },
+  {
+    "name": "dev",
+    "server": "dev.example.com",
+    "database": "devdb",
+    "user": "dev",
+    "password": "devpass",
+    "port": 1434
+  },
+  {
+    "name": "local",
+    "server": "localhost",
+    "database": "localdb",
+    "windows_auth": true
+  }
+]
+```
+
+#### Connection fields
+
+Each host supports these fields (as env var suffixes or JSON keys). They behave
+like their single-host `MSSQL_*` equivalents.
+
+| Env suffix                 | JSON key                   | Required | Default     | Description                                   |
+|----------------------------|----------------------------|----------|-------------|-----------------------------------------------|
+| `NAME`                     | `name`                     | Yes      | —           | Unique connection identifier                  |
+| `SERVER`                   | `server`                   | No       | `localhost` | SQL Server hostname                           |
+| `DATABASE`                 | `database`                 | Yes      | —           | Database name                                 |
+| `USER`                     | `user`                     | Cond.    | —           | Username (required for SQL auth)              |
+| `PASSWORD`                 | `password`                 | Cond.    | —           | Password (required for SQL auth)              |
+| `PORT`                     | `port`                     | No       | `1433`      | TCP port                                      |
+| `ENCRYPT`                  | `encrypt`                  | No       | `false` (`true` for Azure) | Require encryption             |
+| `TRUST_SERVER_CERTIFICATE` | `trust_server_certificate` | No       | as `MSSQL_TRUST_SERVER_CERTIFICATE` | Trust the server TLS cert |
+| `WINDOWS_AUTH`             | `windows_auth`             | No       | `false`     | Use Windows authentication                    |
+| `QUERY_TIMEOUT`            | `query_timeout`            | No       | `MSSQL_QUERY_TIMEOUT`, else `300` | Query timeout in seconds |
+
+#### Resolution order
+
+1. `MSSQL_HOST_<N>_*` env vars (highest priority)
+2. `MSSQL_CONNECTIONS_FILE` JSON file
+3. Legacy single-host env vars (`MSSQL_SERVER`, `MSSQL_USER`, etc.)
+
+#### Backward compatibility
+
+If no `MSSQL_HOST_*` env vars or `MSSQL_CONNECTIONS_FILE` are set, the server
+falls back to the original single-host environment variables — **no changes
+needed for existing setups**.
 
 ## Alternative Installation Methods
 
