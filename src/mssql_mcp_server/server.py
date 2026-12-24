@@ -253,6 +253,10 @@ app = Server("mssql_mcp_server")
 @app.list_resources()
 async def list_resources() -> list[Resource]:
     """List SQL Server tables as resources."""
+    return await asyncio.to_thread(fetch_resources)
+
+def fetch_resources() -> list[Resource]:
+    """Read the table list. Blocks, so call it from a worker thread."""
     config = get_db_config()
     conn = None
     cursor = None
@@ -293,6 +297,10 @@ async def list_resources() -> list[Resource]:
 @app.read_resource()
 async def read_resource(uri: AnyUrl) -> str:
     """Read table contents."""
+    return await asyncio.to_thread(fetch_table, uri)
+
+def fetch_table(uri: AnyUrl) -> str:
+    """Read the first rows of a table. Blocks, so call it from a worker thread."""
     config = get_db_config()
     uri_str = str(uri)
     logger.info(f"Reading resource: {uri_str}")
@@ -393,6 +401,10 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             ),
         )]
 
+    return await asyncio.to_thread(run_query, query)
+
+def run_query(query: str) -> list[TextContent]:
+    """Execute a query. Blocks, so call it from a worker thread."""
     config = get_db_config()
     conn = None
     cursor = None
