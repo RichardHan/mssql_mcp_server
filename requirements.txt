@@ -3,3 +3,5 @@
 mcp>=1.0.0,<2.0.0
 pymssql>=2.2.7
 sqlglot>=25.0.0,<31
+
+filelock>=3.16,<4

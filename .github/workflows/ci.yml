@@ -118,3 +118,38 @@ jobs:
     - name: Test Docker image
       run: |
         docker run --rm mssql-mcp-server:test python --version
+  live-sqlserver:
+    name: Real SQL Server 2022 integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server@sha256:f30bcdd9ede0bc9edcea5423ce88a9aa1d67dd9ff91d0fd69b137a902b27acbb
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          # Disposable CI service only; no production credentials or data.
+          MSSQL_SA_PASSWORD: McpCi-Only!Passw0rd
+          MSSQL_MEMORY_LIMIT_MB: 2048
+        ports:
+          - "127.0.0.1:1433:1433"
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'McpCi-Only!Passw0rd' -C -Q 'SELECT 1'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install integration test dependencies
+        run: python -m pip install -e . pytest pytest-asyncio pytest-timeout
+      - name: Test against real SQL Server
+        run: python -m pytest tests/test_live_sqlserver.py -v --tb=short --timeout=40
+        env:
+          MSSQL_LIVE_TEST: '1'
+          MSSQL_LIVE_SERVER: 127.0.0.1
+          MSSQL_LIVE_PORT: '1433'
+          MSSQL_LIVE_USER: sa
+          MSSQL_LIVE_PASSWORD: McpCi-Only!Passw0rd

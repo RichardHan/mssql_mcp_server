@@ -23,6 +23,7 @@ dependencies = [
     # Remove the upper bound once the server is migrated to the 2.x API.
     "mcp>=1.0.0,<2.0.0",
     "pymssql>=2.2.8",
+    "filelock>=3.16,<4",
     "sqlglot>=25.0.0,<31",
 ]
 
@@ -37,6 +38,10 @@ build-backend = "hatchling.build"
 
 [project.scripts]
 mssql_mcp_server = "mssql_mcp_server:main"
+export-sql-result = "mssql_mcp_server.result_export:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mssql_mcp_server"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*.py" = ["BLE001", "E722", "S110", "SIM117"]
