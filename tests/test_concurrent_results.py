@@ -279,12 +279,15 @@ def _process_store(root):
     class CheckedStore(ResultStore):
         def _make_room(self, size):
             probe = Path(root) / ".quota-probe"
+            # Keep the exclusive marker, but close its handle before unlinking:
+            # Windows does not allow deleting this open file.
             with probe.open("x"):
-                try:
-                    time.sleep(0.03)
-                    super()._make_room(size)
-                finally:
-                    probe.unlink()
+                pass
+            try:
+                time.sleep(0.03)
+                super()._make_room(size)
+            finally:
+                probe.unlink()
 
     store = CheckedStore(ResultStoreConfig(output_dir=Path(root), max_store_bytes=300))
     envelope = build_result(["pid"], [[os.getpid()]])
