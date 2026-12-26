@@ -2,7 +2,7 @@
 from unittest.mock import Mock, patch
 
 import pytest
-from mcp.types import TextContent
+from cursor_helpers import batch_cursor
 from pydantic import AnyUrl
 
 from mssql_mcp_server.server import call_tool, read_resource
@@ -44,18 +44,19 @@ class TestSQLInjectionPrevention:
                 'MSSQL_USER': 'test',
                 'MSSQL_PASSWORD': 'test',
                 'MSSQL_DATABASE': 'test'
-            }),
+            }, clear=True),
         ):
             uri = AnyUrl("mssql://users/data")
             mock_cursor.description = [('id',), ('name',)]
-            mock_cursor.fetchall.return_value = [(1, 'John'), (2, 'Jane')]
+            batch_cursor(mock_cursor, [(1, 'John'), (2, 'Jane')])
                 
-            await read_resource(uri)
+            content = await read_resource(uri)
                 
             # Verify the query was escaped properly
             executed_query = mock_cursor.execute.call_args[0][0]
             assert '[users]' in executed_query
             assert 'SELECT TOP 100 * FROM [users]' == executed_query
+            assert content == 'id,name\n1,John\n2,Jane'
     
     def test_parameterized_queries(self):
         """Ensure queries use parameters where user input is involved."""
@@ -81,14 +82,10 @@ class TestSQLInjectionPrevention:
         ):
             mock_cursor.execute.side_effect = Exception("Login failed for user 'sa' with password 'secret123'")
                 
-            result = await call_tool("query", {"query": "SELECT * FROM users"})
-                
-            # Verify sensitive info is not in the error message
-            assert isinstance(result, list)
-            assert len(result) == 1
-            assert isinstance(result[0], TextContent)
-            assert 'secret123' not in result[0].text
-            assert 'Error executing query' in result[0].text
+            with pytest.raises(RuntimeError, match="Error executing query") as exc_info:
+                await call_tool("query", {"query": "SELECT * FROM users"})
+
+            assert 'secret123' not in str(exc_info.value)
 
 
 class TestInputValidation:
@@ -140,12 +137,12 @@ class TestResourceAccessControl:
         mock_conn.cursor.return_value = mock_cursor
         
         # Simulate database returning both user and system tables
-        mock_cursor.fetchall.return_value = [
+        batch_cursor(mock_cursor, [
             ('users',),
             ('sys.objects',),  # System table
             ('INFORMATION_SCHEMA.TABLES',),  # System view
             ('products',),
-        ]
+        ])
         
         with (
             patch('pymssql.connect', return_value=mock_conn),
@@ -189,7 +186,5 @@ class TestResourceAccessControl:
                 # The queries will be executed (current implementation doesn't block them)
                 # but we ensure errors are handled gracefully
                 mock_cursor.execute.side_effect = Exception("Permission denied")
-                result = await call_tool("execute_sql", {"query": query})
-                    
-                assert len(result) == 1
-                assert "Error executing query" in result[0].text
+                with pytest.raises(RuntimeError, match="Error executing query: Permission denied"):
+                    await call_tool("execute_sql", {"query": query})

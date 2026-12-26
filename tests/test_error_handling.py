@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 
 import pymssql
 import pytest
+from cursor_helpers import batch_cursor
 from handler_adapter import app
 
 
@@ -74,8 +75,8 @@ class TestConnectionErrors:
                 'MSSQL_ALLOW_WRITES': '1',
             }),
         ):
-            result = await app.call_tool("execute_sql", {"query": "SELECT * FROM users"})
-            assert "Error executing query" in result[0].text
+            with pytest.raises(RuntimeError, match="Error executing query: Network error"):
+                await app.call_tool("execute_sql", {"query": "SELECT * FROM users"})
                 
             # Ensure cleanup attempted
             mock_cursor.close.assert_called()
@@ -103,9 +104,8 @@ class TestQueryErrors:
                 'MSSQL_ALLOW_WRITES': '1',
             }),
         ):
-            result = await app.call_tool("execute_sql", {"query": "SELCT * FROM users"})
-            assert "Error executing query" in result[0].text
-            assert len(result) == 1
+            with pytest.raises(RuntimeError, match="Error executing query: Incorrect syntax"):
+                await app.call_tool("execute_sql", {"query": "SELCT * FROM users"})
     
     @pytest.mark.asyncio
     async def test_permission_denied(self):
@@ -125,8 +125,8 @@ class TestQueryErrors:
                 'MSSQL_ALLOW_WRITES': '1',
             }),
         ):
-            result = await app.call_tool("execute_sql", {"query": "SELECT * FROM sensitive_table"})
-            assert "Error executing query" in result[0].text
+            with pytest.raises(RuntimeError, match="permission was denied"):
+                await app.call_tool("execute_sql", {"query": "SELECT * FROM sensitive_table"})
     
     @pytest.mark.asyncio
     async def test_deadlock_handling(self):
@@ -146,10 +146,10 @@ class TestQueryErrors:
                 'MSSQL_ALLOW_WRITES': '1',
             }),
         ):
-            result = await app.call_tool("execute_sql", {
-                "query": "UPDATE users SET status = 'active'"
-            })
-            assert "Error executing query" in result[0].text
+            with pytest.raises(RuntimeError, match="deadlocked"):
+                await app.call_tool("execute_sql", {
+                    "query": "UPDATE users SET status = 'active'"
+                })
 
 
 class TestResourceErrors:
@@ -209,7 +209,7 @@ class TestRecoveryScenarios:
             # Success on third attempt
             mock_conn = Mock()
             mock_cursor = Mock()
-            mock_cursor.fetchall.return_value = [('users',)]
+            batch_cursor(mock_cursor, [('users',)])
             mock_conn.cursor.return_value = mock_cursor
             return mock_conn
         
@@ -240,11 +240,11 @@ class TestRecoveryScenarios:
         mock_conn.cursor.return_value = mock_cursor
         
         # Simulate cursor failing during iteration
-        def failing_fetchall():
+        def failing_fetchmany(size):
             raise pymssql.OperationalError("Connection lost during query")
         
         mock_cursor.execute.return_value = None
-        mock_cursor.fetchall = failing_fetchall
+        mock_cursor.fetchmany = failing_fetchmany
         mock_cursor.description = [('id',), ('name',)]
         
         with (
@@ -271,7 +271,7 @@ class TestRecoveryScenarios:
             await asyncio.sleep(0.1)  # Simulate slow query
         
         mock_cursor.execute = Mock(side_effect=lambda q: None)
-        mock_cursor.fetchall.return_value = [(1,)]
+        batch_cursor(mock_cursor, [(1,)])
         mock_cursor.description = [('count',)]
         
         with (
@@ -310,7 +310,8 @@ class TestMemoryAndResourceManagement:
                 'MSSQL_ALLOW_WRITES': '1',
             }),
         ):
-            await app.call_tool("execute_sql", {"query": "SELECT * FROM users"})
+            with pytest.raises(RuntimeError, match="Unexpected error"):
+                await app.call_tool("execute_sql", {"query": "SELECT * FROM users"})
                 
             # Cursor should be closed despite error
             mock_cursor.close.assert_called()

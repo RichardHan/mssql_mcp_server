@@ -3,6 +3,7 @@ import os
 from unittest.mock import MagicMock, patch
 
 import pytest
+from cursor_helpers import batch_cursor
 
 from mssql_mcp_server.server import allow_writes, call_tool, is_select_query, list_tools
 
@@ -154,7 +155,7 @@ class TestCallToolReadOnlyGate:
         ):
             mock_cursor = MagicMock()
             mock_cursor.description = [("id",)]
-            mock_cursor.fetchall.return_value = [(1,)]
+            batch_cursor(mock_cursor, [(1,)])
             mock_conn = MagicMock()
             mock_conn.cursor.return_value = mock_cursor
             mock_connect.return_value = mock_conn
@@ -162,6 +163,7 @@ class TestCallToolReadOnlyGate:
             result = await call_tool("query", {"query": "SELECT id FROM t"})
             assert "read-only mode" not in result[0].text
             mock_connect.assert_called_once()
+            mock_conn.commit.assert_not_called()
 
     async def test_allows_insert_in_write_mode(self):
         env = {
@@ -175,6 +177,7 @@ class TestCallToolReadOnlyGate:
             patch("mssql_mcp_server.server.pymssql.connect") as mock_connect,
         ):
             mock_cursor = MagicMock()
+            mock_cursor.description = None
             mock_cursor.rowcount = 1
             mock_conn = MagicMock()
             mock_conn.cursor.return_value = mock_cursor

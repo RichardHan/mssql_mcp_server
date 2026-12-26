@@ -3,6 +3,7 @@ import asyncio
 from unittest.mock import Mock, patch
 
 import pytest
+from cursor_helpers import batch_cursor
 from handler_adapter import app
 from mcp.types import Resource, TextContent
 
@@ -35,7 +36,7 @@ class TestMCPProtocolIntegration:
                 'MSSQL_DATABASE': 'testdb',
             }),
         ):
-            mock_cursor.fetchall.return_value = [('users',), ('products',)]
+            batch_cursor(mock_cursor, [('users',), ('products',)])
             resources = await app.list_resources()
                 
             assert len(resources) == 2
@@ -50,7 +51,7 @@ class TestMCPProtocolIntegration:
                 
             # Test tool execution
             mock_cursor.description = [('count',)]
-            mock_cursor.fetchall.return_value = [(42,)]
+            batch_cursor(mock_cursor, [(42,)])
             result = await app.call_tool("query", {"query": "SELECT COUNT(*) FROM users"})
                 
             assert len(result) == 1
@@ -73,7 +74,7 @@ class TestMCPProtocolIntegration:
                 'MSSQL_ALLOW_WRITES': '1',
             }),
         ):
-            mock_cursor.fetchall.return_value = [('table1',), ('table2',)]
+            batch_cursor(mock_cursor, [('table1',), ('table2',)])
                 
             # Run multiple concurrent requests
             tasks = [app.list_resources() for _ in range(10)]
@@ -107,7 +108,7 @@ class TestDatabaseIntegration:
             call_count += 1
             mock_conn = Mock()
             mock_cursor = Mock()
-            mock_cursor.fetchall.return_value = []
+            batch_cursor(mock_cursor, [])
             mock_conn.cursor.return_value = mock_cursor
             return mock_conn
         
@@ -132,6 +133,7 @@ class TestDatabaseIntegration:
         mock_cursor = Mock()
         mock_conn.cursor.return_value = mock_cursor
         mock_cursor.rowcount = 1
+        mock_cursor.description = None
         
         with (
             patch('pymssql.connect', return_value=mock_conn),
@@ -168,10 +170,11 @@ class TestDatabaseIntegration:
         ):
             mock_cursor.execute.side_effect = Exception("Query failed")
                 
-            await app.call_tool("execute_sql", {"query": "SELECT * FROM users"})
-                
-            # Connection should still be closed
-            # (Note: current implementation may not guarantee this)
+            with pytest.raises(RuntimeError, match="Error executing query: Query failed"):
+                await app.call_tool("execute_sql", {"query": "SELECT * FROM users"})
+
+            mock_cursor.close.assert_called_once()
+            mock_conn.close.assert_called_once()
 
 
 class TestEdgeCases:
@@ -183,7 +186,7 @@ class TestEdgeCases:
         mock_conn = Mock()
         mock_cursor = Mock()
         mock_conn.cursor.return_value = mock_cursor
-        mock_cursor.fetchall.return_value = []
+        batch_cursor(mock_cursor, [])
         
         with (
             patch('pymssql.connect', return_value=mock_conn),
@@ -207,7 +210,7 @@ class TestEdgeCases:
         # Create large result set
         large_result = [(i, f'user_{i}', f'email_{i}@test.com') for i in range(10000)]
         mock_cursor.description = [('id',), ('name',), ('email',)]
-        mock_cursor.fetchall.return_value = large_result
+        batch_cursor(mock_cursor, large_result)
         
         with (
             patch('pymssql.connect', return_value=mock_conn),
@@ -236,13 +239,13 @@ class TestEdgeCases:
         
         # Data with special characters
         mock_cursor.description = [('data',)]
-        mock_cursor.fetchall.return_value = [
+        batch_cursor(mock_cursor, [
             ('Hello, "World"',),
             ('Line1\nLine2',),
             ('Tab\there',),
             ('NULL',),
             (None,),
-        ]
+        ])
         
         with (
             patch('pymssql.connect', return_value=mock_conn),

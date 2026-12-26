@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 import psutil
 import pytest
+from cursor_helpers import batch_cursor
 from handler_adapter import app
 
 
@@ -22,7 +23,7 @@ class TestPerformance:
         
         # Simulate reasonable query execution
         mock_cursor.description = [('id',), ('name',)]
-        mock_cursor.fetchall.return_value = [(i, f'user_{i}') for i in range(100)]
+        batch_cursor(mock_cursor, [(i, f'user_{i}') for i in range(100)])
         
         with (
             patch('pymssql.connect', return_value=mock_conn),
@@ -49,10 +50,15 @@ class TestPerformance:
         mock_conn.cursor.return_value = mock_cursor
         
         mock_cursor.description = [('count',)]
-        mock_cursor.fetchall.return_value = [(42,)]
+        batch_cursor(mock_cursor, [(42,)])
         
+        def connect(**kwargs):
+            conn = Mock()
+            conn.cursor.return_value = batch_cursor(Mock(description=[('count',)]), [(42,)])
+            return conn
+
         with (
-            patch('pymssql.connect', return_value=mock_conn),
+            patch('pymssql.connect', side_effect=connect),
             patch.dict('os.environ', {
                 'MSSQL_USER': 'test',
                 'MSSQL_PASSWORD': 'test',
@@ -84,7 +90,7 @@ class TestPerformance:
         # Create large result set (10,000 rows)
         large_result = [(i, f'user_{i}', f'email_{i}@test.com', i % 100) for i in range(10000)]
         mock_cursor.description = [('id',), ('name',), ('email',), ('status',)]
-        mock_cursor.fetchall.return_value = large_result
+        batch_cursor(mock_cursor, large_result)
         
         with (
             patch('pymssql.connect', return_value=mock_conn),
@@ -120,7 +126,7 @@ class TestMemoryUsage:
         mock_cursor = Mock()
         mock_conn.cursor.return_value = mock_cursor
         
-        mock_cursor.fetchall.return_value = [('table1',), ('table2',)]
+        batch_cursor(mock_cursor, [('table1',), ('table2',)])
         
         with (
             patch('pymssql.connect', return_value=mock_conn),
@@ -161,7 +167,7 @@ class TestMemoryUsage:
                 yield (i, f'data_{i}' * 100)  # Large strings
         
         mock_cursor.description = [('id',), ('data',)]
-        mock_cursor.fetchall.return_value = list(generate_large_result())
+        batch_cursor(mock_cursor, list(generate_large_result()))
         
         with (
             patch('pymssql.connect', return_value=mock_conn),
@@ -171,13 +177,8 @@ class TestMemoryUsage:
                 'MSSQL_DATABASE': 'testdb'
             }),
         ):
-            result = await app.call_tool("query", {"query": "SELECT * FROM big_table"})
-                
-            # Result should be created
-            assert len(result) == 1
-                
-            # Memory should be released after operation
-            result = None
+            with pytest.raises(RuntimeError, match="MSSQL_MAX_RESULT_BYTES"):
+                await app.call_tool("query", {"query": "SELECT * FROM big_table"})
             gc.collect()
 
 
@@ -191,11 +192,16 @@ class TestLoadHandling:
         mock_cursor = Mock()
         mock_conn.cursor.return_value = mock_cursor
         
-        mock_cursor.fetchall.return_value = [('result',)]
+        batch_cursor(mock_cursor, [('result',)])
         mock_cursor.description = [('data',)]
         
+        def connect(**kwargs):
+            conn = Mock()
+            conn.cursor.return_value = batch_cursor(Mock(description=[('data',)]), [('result',)])
+            return conn
+
         with (
-            patch('pymssql.connect', return_value=mock_conn),
+            patch('pymssql.connect', side_effect=connect),
             patch.dict('os.environ', {
                 'MSSQL_USER': 'test',
                 'MSSQL_PASSWORD': 'test',
@@ -213,8 +219,13 @@ class TestLoadHandling:
             # Count successful results
             successful = sum(1 for r in results if not isinstance(r, Exception))
                 
-            # Most requests should succeed
-            assert successful >= 90  # Allow 10% failure rate
+            # At least the admitted batch completes; excess requests receive
+            # explicit backpressure rather than consuming an unbounded queue.
+            assert successful >= 68
+            assert all(
+                isinstance(r, RuntimeError) and "queue is full" in str(r)
+                for r in results if isinstance(r, Exception)
+            )
                 
             # Should complete within reasonable time
             assert end_time - start_time < 30.0
@@ -226,7 +237,7 @@ class TestLoadHandling:
         mock_cursor = Mock()
         mock_conn.cursor.return_value = mock_cursor
         
-        mock_cursor.fetchall.return_value = [('ok',)]
+        batch_cursor(mock_cursor, [('ok',)])
         mock_cursor.description = [('status',)]
         
         with (
@@ -246,7 +257,7 @@ class TestLoadHandling:
                     result = await app.call_tool("query", {"query": "SELECT 'ok'"})
                     request_count += 1
                     assert "ok" in result[0].text
-                except Exception:  # noqa: BLE001 — count any failure under sustained load
+                except Exception:
                     error_count += 1
                     
                 # Small delay to prevent overwhelming
@@ -281,7 +292,7 @@ class TestScalability:
             for count in table_counts:
                 # Create table list
                 tables = [(f'table_{i}',) for i in range(count)]
-                mock_cursor.fetchall.return_value = tables
+                batch_cursor(mock_cursor, tables)
                     
                 start_time = time.time()
                 resources = await app.list_resources()
@@ -321,7 +332,7 @@ class TestScalability:
             ]
                 
             mock_cursor.description = [('result',)]
-            mock_cursor.fetchall.return_value = [('data',)]
+            batch_cursor(mock_cursor, [('data',)])
                 
             for query in queries:
                 start_time = time.time()
